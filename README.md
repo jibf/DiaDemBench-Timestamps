@@ -87,6 +87,38 @@ Each score is an F1 over the clips, so missing and invented utterances both cost
 captions), the GT-transcript setting, the format of the data files, and the differences from the original evaluation.
 **REF scores are not comparable with those of the original DiaDemBench code**, mainly because the judge is set up differently.
 
+## Results
+
+DiaDemBench-NoSub, predicted transcript: the models get the video and no text. The numbers are those of the
+[DiaCap paper](https://arxiv.org/abs/2611.33153) and were recomputed with the code in this repository.
+
+| Model | REF | ASR | TIME | Valid clips |
+|---|---:|---:|---:|---:|
+| *Proprietary* | | | | |
+| Gemini 4 Argon | 70.93 | 77.41 | 42.76 | 1039 |
+| Gemini 3.1 Pro | 69.18 | 76.57 | 23.54 | 1039 |
+| Qwen3.5-Omni-Plus | 66.78 | 77.04 | 22.17 | 1035 |
+| *Open-weight* | | | | |
+| DiaCap (SFT + RL) | 71.70 | 78.99 | 76.59 | 1039 |
+| DiaCap-E2E (SFT + RL) | 71.59 | 79.55 | 76.64 | 1039 |
+| DiaCap-E2E (SFT) | 70.60 | 78.98 | 74.86 | 1037 |
+| DiaCap (SFT) | 68.58 | 78.38 | 75.69 | 1039 |
+| DiaDem | 63.79 | 75.62 | - | 1036 |
+| MiMo-V2.6-Flash | 58.04 | 68.67 | 17.96 | 847 |
+| Qwen3-Omni-Thinking | 52.76 | 74.29 | 22.52 | 972 |
+| D-ORCA | 50.97 | 63.09 | 11.24 | 1039 |
+| AVoCaDO | 42.44 | 53.80 | - | 1036 |
+| ARC-Qwen-Video-Narrator | 33.90 | 49.75 | - | 1037 |
+| Qwen2.5-Omni | 31.50 | 55.10 | 4.65 | 1020 |
+| UGC-VideoCaptioner | 24.93 | 37.11 | - | 1031 |
+| HumanOmniV2 | 15.37 | 23.03 | - | 1018 |
+
+- Scores are computed on the valid outputs. This matters most for MiMo-V2.6-Flash, whose other 192 outputs were cut off or could not be
+  parsed: on all 1,039 clips it has REF 54.77, ASR 63.63 and TIME 19.87. For every other model, REF changes by at most 0.6.
+- Differences in REF of less than about 0.7 are within the variation of the judge.
+- DiaCap takes its transcript from Qwen3-Omni-Captioner, which hears only the audio. DiaCap-E2E and the other models transcribe
+  the speech themselves. "-" means that the model predicts no timestamps.
+
 ## Credits and license
 
 The benchmark, its videos and its annotations are the work of the [DiaDem](https://github.com/DiaDem-Captioner/DiaDem) authors. This
