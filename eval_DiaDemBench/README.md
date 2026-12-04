@@ -94,6 +94,7 @@ interchangeable with those of the original code, because of these changes:
 | | Original | Here |
 |---|---|---|
 | Speaker descriptions | cut at 100 characters | cut at 1,000 characters; model descriptions often have 150-300 |
+| Thinking of the judge | limited to 128 tokens | model default, about 600 tokens per clip. This has by far the largest effect: with the limit, REF of the same predictions is 13 points lower (57.8 instead of 71.0 for DiaCap) |
 | Judging | one verdict per matched pair | one verdict per distinct pair of descriptions, so that the same two speakers always get the same verdict |
 | Wrong number of verdicts | the clip fails | asked again, then pair by pair |
 | Order of the utterances | as listed | by start time on both sides, if the model predicts timestamps |
@@ -115,7 +116,10 @@ masked because of other text.
 ## Reproducibility
 
 - Alignment, ASR and TIME are deterministic. The judge is not entirely: repeated runs on the same predictions differ by up to
-  about 0.7 REF.
+  about 0.7 REF. We judged the predictions behind the DiaCap result on DiaDemBench-NoSub (REF 71.70) again with this
+  code: 71.0 through google-genai and 71.4 through a LiteLLM gateway, with 97-98% identical verdicts and the same ASR and TIME.
+- The judge is a hosted model. If Gemini 2.5 Flash is retired, REF scores from another judge are not comparable with earlier
+  ones (Gemini 3.1 Pro, for example, gives 0.3 to 2.1 points more, depending on the model). The result files record the judge.
 - `redact_subtitles.py` blurs exactly the rows used in DiaCap. The files it writes can differ in their bytes between machines
   because of the video encoder (on our machine: at least 43 dB PSNR against the ones used in the paper).
 - The tests run offline: `cd eval_DiaDemBench && python -m pytest tests`.

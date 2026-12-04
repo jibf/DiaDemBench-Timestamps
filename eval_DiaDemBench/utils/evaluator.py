@@ -31,7 +31,7 @@ Video description:
 {}
 """
     answer = llm.generate(llm.EXTRACTOR_MODEL, prompt_template.format(video_description),
-                          max_tokens=llm.EXTRACTOR_MAX_TOKENS)
+                          max_tokens=llm.EXTRACTOR_MAX_TOKENS, thinking_budget=llm.EXTRACTOR_THINKING_BUDGET)
     if not answer:
         return None
     return [] if answer.startswith("None") else answer.split("\n")

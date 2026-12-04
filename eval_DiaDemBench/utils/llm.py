@@ -6,7 +6,8 @@ Two ways to reach Gemini, chosen with LLM_BACKEND:
   openai   an OpenAI-compatible gateway in front of Gemini, e.g. LiteLLM. Set LLM_BASE_URL and LLM_API_KEY.
 
 JUDGE_MODEL (gemini-2.5-flash) and EXTRACTOR_MODEL (gemini-2.5-pro) can be overridden, but scores obtained with another
-judge are not comparable.
+judge are not comparable. A request that is answered by another model than the requested one is an error; note that a gateway
+may report the requested name in any case.
 """
 import base64
 import functools
@@ -24,9 +25,11 @@ EXTRACTOR_MODEL = os.environ.get("EXTRACTOR_MODEL", "gemini-2.5-pro")
 TEMPERATURE = 0
 TOP_P = 0.001
 SEED = 42
-THINKING_BUDGET = 128
+# The judge thinks as much as the model decides (about 600 tokens per clip). Do not limit it: with a budget of 128 tokens it
+# rejects far more speakers, and REF drops by 13 points on the same predictions.
 JUDGE_MAX_TOKENS = 2048
 EXTRACTOR_MAX_TOKENS = 8192
+EXTRACTOR_THINKING_BUDGET = 128
 TIMEOUT_S = 600
 MAX_RETRIES = 5
 
@@ -74,14 +77,14 @@ def _genai_client():
     return genai.Client()
 
 
-def _call_genai(model, prompt, video, max_tokens):
+def _call_genai(model, prompt, video, max_tokens, thinking_budget):
     from google.genai import types
     off = [types.SafetySetting(category=c, threshold=types.HarmBlockThreshold.OFF) for c in (
         types.HarmCategory.HARM_CATEGORY_HATE_SPEECH, types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
         types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, types.HarmCategory.HARM_CATEGORY_HARASSMENT)]
-    config = types.GenerateContentConfig(
-        temperature=TEMPERATURE, top_p=TOP_P, seed=SEED, max_output_tokens=max_tokens, safety_settings=off,
-        thinking_config=types.ThinkingConfig(include_thoughts=False, thinking_budget=THINKING_BUDGET))
+    thinking = None if thinking_budget is None else types.ThinkingConfig(thinking_budget=thinking_budget)
+    config = types.GenerateContentConfig(temperature=TEMPERATURE, top_p=TOP_P, seed=SEED, max_output_tokens=max_tokens,
+                                         safety_settings=off, thinking_config=thinking)
     contents = [prompt]
     if video is not None:
         contents.append(types.Part.from_bytes(data=video, mime_type="video/mp4"))
@@ -90,31 +93,31 @@ def _call_genai(model, prompt, video, max_tokens):
     return response.text
 
 
-def _call_openai(model, prompt, video, max_tokens):
+def _call_openai(model, prompt, video, max_tokens, thinking_budget):
     import httpx
     content = [{"type": "text", "text": prompt}]
     if video is not None:
         url = "data:video/mp4;base64," + base64.b64encode(video).decode()
         content.append({"type": "image_url", "image_url": {"url": url}})
-    response = httpx.post(
-        os.environ["LLM_BASE_URL"].rstrip("/") + "/chat/completions",
-        headers={"Authorization": f"Bearer {os.environ['LLM_API_KEY']}"},
-        json={"model": model, "messages": [{"role": "user", "content": content}], "max_tokens": max_tokens,
-              "temperature": TEMPERATURE, "top_p": TOP_P, "seed": SEED,
-              "google": {"thinking_config": {"include_thoughts": False, "thinking_budget": THINKING_BUDGET}}},
-        timeout=httpx.Timeout(TIMEOUT_S, connect=15))
+    payload = {"model": model, "messages": [{"role": "user", "content": content}], "max_tokens": max_tokens,
+               "temperature": TEMPERATURE, "top_p": TOP_P, "seed": SEED}
+    if thinking_budget is not None:  # the parameter of LiteLLM, which ignores Gemini's own thinking_config
+        payload["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+    response = httpx.post(os.environ["LLM_BASE_URL"].rstrip("/") + "/chat/completions", json=payload,
+                          headers={"Authorization": f"Bearer {os.environ['LLM_API_KEY']}"},
+                          timeout=httpx.Timeout(TIMEOUT_S, connect=15))
     response.raise_for_status()
     body = response.json()
     check_model(model, body.get("model"))
     return body["choices"][0]["message"]["content"]
 
 
-def generate(model, prompt, video=None, max_tokens=JUDGE_MAX_TOKENS):
-    """The model's answer ("" if it returned no text), or None if the request kept failing."""
+def generate(model, prompt, video=None, max_tokens=JUDGE_MAX_TOKENS, thinking_budget=None):
+    """The model's answer ("" if it returned no text), or None if the request kept failing. thinking_budget None = model default."""
     call = {"genai": _call_genai, "openai": _call_openai}[BACKEND]
     for attempt in range(MAX_RETRIES):
         try:
-            return (call(model, prompt, video, max_tokens) or "").strip()
+            return (call(model, prompt, video, max_tokens, thinking_budget) or "").strip()
         except WrongModelError:
             raise
         except Exception as e:  # noqa: BLE001  network, quota and server errors are all retried
