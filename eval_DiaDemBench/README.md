@@ -101,7 +101,7 @@ interchangeable with those of the original code, because of these changes:
 ## Data files
 
 `data/timestamps.jsonl` is a layer over the official annotations: the line(s) of `gt_dialogues` that form an utterance, and
-its start and end in seconds. It contains no text.
+its start and end in seconds. It contains no text. All times were reviewed by a person.
 
 `data/subtitles.jsonl` has the subtitle information of every clip, with coordinates as fractions of the frame size:
 `has_subtitle` (marked by a person), `detections` (text boxes found by PP-OCRv5 in two frames per second; only wide boxes, so
