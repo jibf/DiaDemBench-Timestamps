@@ -7,6 +7,11 @@
   <a href="https://arxiv.org/abs/2601.19267"><img src="https://img.shields.io/badge/arXiv-red?style=for-the-badge"></a>
 </p>
 
+> **This fork extends DiaDemBench** with utterance-level timestamps and a TIME score, subtitle positions and a
+> subtitle-redacted version of the videos (DiaDemBench-NoSub), as used in [DiaCap](https://arxiv.org/abs/2611.33153).
+> Start with [eval_DiaDemBench/README.md](eval_DiaDemBench/README.md). The model, the clips and the original annotations are
+> the work of the [DiaDem](https://github.com/DiaDem-Captioner/DiaDem) authors; the rest of this page is theirs.
+
 ## 📖 Overview
 Accurate dialogue description is a critical yet underexplored aspect of audiovisual video captioning, with profound implications for downstream multimodal understanding and generation tasks. Despite the rapid progress in MLLMs, existing approaches often struggle to faithfully capture *who says what* in complex audiovisual scenes. To mitigate this limitation, we propose **DiaDem**, a powerful audiovisual video captioning model capable of generating captions with more precise dialogue descriptions, while maintaining strong overall captioning performance across general audiovisual content.
 
@@ -105,19 +110,31 @@ Once you have agreed to the license terms, follow the steps below to evaluate th
 
 3. Run Evaluation
 
-    Execute the scoring script to calculate the REF and ASR scores.
+    Add the timestamps to the annotations, then execute the scoring script to calculate the REF and ASR scores, and TIME if your predictions have timestamps. See [eval_DiaDemBench/README.md](eval_DiaDemBench/README.md) for structured predictions, the subtitle-redacted videos and the API settings.
     ```bash
+    python eval_DiaDemBench/prepare_annotations.py --annotations DiaDemBench/annotations.jsonl --output DiaDemBench/annotations_timestamps.jsonl
     bash eval_DiaDemBench/run_scoring.sh <your_caption_results_path> <gt_path> <video_dir>
     ```
     - `<your_caption_results_path>`: Path to your `.jsonl` prediction file
 
-    - `<gt_path>`: Path to the ground-truth of DiaDemBench (DiaDemBench/annotations.jsonl)
+    - `<gt_path>`: Path to the ground-truth of DiaDemBench (DiaDemBench/annotations_timestamps.jsonl)
 
     - `<video_dir>`: Directory containing the video files of DiaDemBench (DiaDemBench/videos)
 
 ---
 
 ## 🖊️ Citation
+
+If you use the timestamps, TIME or DiaDemBench-NoSub, please cite DiaCap in addition to DiaDem:
+
+```bibtex
+@article{ji2026diacap,
+        title={DiaCap: Jointly Learning Who Speaks When for Audiovisual Dialogue Captioning},
+        author={Ji, Binfei and Cao, Zhiwen and Yang, Anqi and Seetharaman, Prem and Yang, Shuo and Kalarot, Ratheesh and Lin, Yingyan Celine and Xu, Mingze},
+        journal={arXiv preprint arXiv:2611.33153},
+        year={2026}
+      }
+```
 
 If you find DiaDem or DiaDemBench helpful for your research, please consider giving this repo a star ⭐ and citing our paper. We appreciate your support!
 
