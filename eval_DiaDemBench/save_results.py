@@ -126,6 +126,8 @@ def main():
     lines = [f"{'':44s}{'clips':>6s}   REF / ASR / TIME"]
     for name, label in (("valid", "Valid outputs only (DiaCap paper protocol)"), ("all", "All clips, including invalid outputs")):
         lines.append(f"{label:44s}{scores[name]['clips']:6d}   {fmt(scores[name], 2)}")
+    judges = sorted({str(r.get("judge_model")) for r in judged if r["matched_results"]})
+    lines.append(f"Judge: {', '.join(judges)}" + ("   WARNING: clips were judged by different models" if len(judges) > 1 else ""))
     if len(judged) < len(rows):
         lines.append(f"WARNING: {len(rows) - len(judged)} clips were not judged and are left out; rerun get_judgement.py")
     lines += [breakdown_table(*b, subsets[args.clips], args.collar) for b in BREAKDOWNS]

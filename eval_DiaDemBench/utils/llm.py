@@ -12,6 +12,7 @@ import base64
 import functools
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -55,6 +56,18 @@ def load_video(path):
             return f.read()
 
 
+class WrongModelError(RuntimeError):
+    """The request was answered by another model than the requested one."""
+
+
+def check_model(requested, served):
+    """Providers may redirect requests for a retired model to a newer one without an error, which would change the scores."""
+    name = requested.split("/")[-1]
+    if served and not re.fullmatch(re.escape(name) + r"(-\d+|-preview.*)?", served.split("/")[-1]):
+        raise WrongModelError(f"requested {requested}, but {served} answered. Scores from different judges are not comparable; "
+                              "to use this model on purpose, set JUDGE_MODEL / EXTRACTOR_MODEL to it")
+
+
 @functools.lru_cache(maxsize=1)
 def _genai_client():
     from google import genai
@@ -72,7 +85,9 @@ def _call_genai(model, prompt, video, max_tokens):
     contents = [prompt]
     if video is not None:
         contents.append(types.Part.from_bytes(data=video, mime_type="video/mp4"))
-    return _genai_client().models.generate_content(model=model, contents=contents, config=config).text
+    response = _genai_client().models.generate_content(model=model, contents=contents, config=config)
+    check_model(model, response.model_version)
+    return response.text
 
 
 def _call_openai(model, prompt, video, max_tokens):
@@ -89,7 +104,9 @@ def _call_openai(model, prompt, video, max_tokens):
               "google": {"thinking_config": {"include_thoughts": False, "thinking_budget": THINKING_BUDGET}}},
         timeout=httpx.Timeout(TIMEOUT_S, connect=15))
     response.raise_for_status()
-    return response.json()["choices"][0]["message"]["content"]
+    body = response.json()
+    check_model(model, body.get("model"))
+    return body["choices"][0]["message"]["content"]
 
 
 def generate(model, prompt, video=None, max_tokens=JUDGE_MAX_TOKENS):
@@ -98,6 +115,8 @@ def generate(model, prompt, video=None, max_tokens=JUDGE_MAX_TOKENS):
     for attempt in range(MAX_RETRIES):
         try:
             return (call(model, prompt, video, max_tokens) or "").strip()
+        except WrongModelError:
+            raise
         except Exception as e:  # noqa: BLE001  network, quota and server errors are all retried
             error = f"{type(e).__name__}: {str(e)[:300]}"
         if attempt + 1 < MAX_RETRIES:

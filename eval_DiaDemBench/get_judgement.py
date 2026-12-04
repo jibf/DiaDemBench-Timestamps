@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from tqdm import tqdm
 
+from utils import llm
 from utils.dialogue import parse_json_caption, prediction_lines, reference_lines
 from utils.evaluator import dialogue_extraction, eval_one_sample
 
@@ -82,6 +83,7 @@ def evaluate_clip(video_id, annotation, row, args):
         "gt_num": gt_num,
         "dt_num": dt_num,
         "matched_results": matched_results,
+        "judge_model": llm.JUDGE_MODEL,
         **{k: annotation.get(k) for k in CLIP_FIELDS},
     }
 
@@ -113,7 +115,11 @@ def main():
                 if result["matched_results"] is None:
                     failed.append(video_id)
 
-        list(tqdm(pool.map(run, todo), total=len(todo)))
+        try:
+            list(tqdm(pool.map(run, todo), total=len(todo)))
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)  # don't send the remaining requests
+            raise
     if failed:
         print(f"WARNING: {len(failed)} clips could not be judged, e.g. {failed[:5]}. Run the same command again to retry them.")
 

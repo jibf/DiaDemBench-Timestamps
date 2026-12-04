@@ -10,6 +10,7 @@ from redact_subtitles import blur_filter  # noqa: E402
 from save_results import summarize  # noqa: E402
 from utils.dialogue import parse_json_caption, prediction_lines, reference_lines  # noqa: E402
 from utils.evaluator import eval_one_sample  # noqa: E402
+from utils.llm import WrongModelError, check_model  # noqa: E402
 
 REFERENCE = {"gt_dialogues_struct": [
     {"speaker": "Man in a hat", "text": "Where are you going?", "timestamp": [0.0, 1.5]},
@@ -113,6 +114,15 @@ def test_official_lines():
 
 def test_unsegmented_transcript():
     assert join_utterances(["Hi  there.", "你好。", "再见", "안녕", "Bye"]) == "Hi there. 你好。再见 안녕 Bye"
+
+
+def test_redirected_model_is_an_error():
+    for served in ("gemini-2.5-flash", "models/gemini-2.5-flash", "gemini-2.5-flash-001", None):
+        check_model("gemini-2.5-flash", served)
+    check_model("vertex_ai/gemini-2.5-flash", "gemini-2.5-flash")
+    for served in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash"):
+        with pytest.raises(WrongModelError):
+            check_model("gemini-2.5-flash", served)
 
 
 def test_blur_filter_has_one_overlay_per_row():

@@ -83,6 +83,9 @@ the valid outputs only, which is the protocol of the tables in DiaCap, and the s
 number of valid clips together with the first one. In the second one an empty prediction has recall 0 and precision 1, as in
 DiaDemBench.
 
+**Other datasets.** Any annotation file with `video_id` and `gt_dialogues_struct` can be scored in the same way. DiaCap reports REF
+and TIME on DVDBench, whose timestamps are whole seconds, with `--collar 1.0`.
+
 ## Differences from the original DiaDemBench evaluation
 
 REF and ASR keep their definitions, the matching algorithm and the judge model and prompt. Scores are nevertheless not
