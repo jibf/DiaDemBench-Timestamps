@@ -1,68 +1,14 @@
-import os
-import sys
-import time
-import json
-import traceback
-import multiprocessing
-import random
 import re
-import regex
-import numpy as np
-from itertools import groupby
+
 from opencc import OpenCC
-from google import genai
-from google.genai import types
-from google.genai.types import (
-    HarmBlockThreshold,
-    HarmCategory,
-    SafetySetting,
-)
 
-# ================= Configuration =================
-CREDENTIALS_PATH = None # TODO
-assert CREDENTIALS_PATH is not None
-os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = CREDENTIALS_PATH
-
-LOCATION = "global"
-MODEL_NAME = "gemini-2.5-flash"
-SEED = 42
-
+# Traditional -> simplified Chinese, so that both scripts match each other. Use opencc-python-reimplemented.
 t2s = OpenCC('t2s')
 
-# ================= Setup =================
-def set_seed(seed):
-    np.random.seed(seed)
-    random.seed(seed)
-
-set_seed(SEED)
-
-try:
-    with open(CREDENTIALS_PATH, 'r') as f:
-        user_info = json.load(f)
-    PROJECT_ID = user_info['project_id']
-except Exception as e:
-    print(f"Error loading credentials: {e}")
-    sys.exit(1)
-
-safety_settings = [
-    SafetySetting(category=HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold=HarmBlockThreshold.OFF),
-    SafetySetting(category=HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold=HarmBlockThreshold.OFF),
-    SafetySetting(category=HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold=HarmBlockThreshold.OFF),
-    SafetySetting(category=HarmCategory.HARM_CATEGORY_HARASSMENT, threshold=HarmBlockThreshold.OFF)
-]
-
-GEN_CONFIG = types.GenerateContentConfig(
-    temperature=0,
-    top_p=0.001,
-    thinking_config=types.ThinkingConfig(
-        include_thoughts=False,
-        thinking_budget=128
-    ),
-    safety_settings=safety_settings,
-    seed=SEED,
-)
-
-client = genai.Client(vertexai=True, project=PROJECT_ID, location=LOCATION)
+# Speaker descriptions are cut at this length. The original limit of 100 characters truncated most model descriptions
+# (often 150-300 characters) before the judge saw them.
+SPEAKER_MAX_LEN = 1000
+UTTERANCE_MAX_LEN = 1000
 
 PROMPT_TEMPLATE = """Given a video and several pairs of descriptive phrases about a certain subject, please help me determine whether the subjects in each pair refer to the same entity in the video.
 For each pair of phrases, respond with 'Yes' or 'No', separated by a single space, without any extra characters. For example, if three pairs of phrases are provided, a valid response format would be: 'Yes No Yes'.
@@ -71,57 +17,7 @@ Descriptive phrases (each line contains a single pair):
 {}
 """
 
-# ================= Helper Functions =================
-def generate_mm(filename, prompt):
-    try:
-        with open(filename, "rb") as f:
-            video_bytes = f.read()
-    except IOError as e:
-        print(f"Error reading video file {filename}: {e}")
-        return None, None
-
-    video_file = types.Part(
-        inline_data=types.Blob(
-            data=video_bytes,
-            mime_type='video/mp4'),
-        video_metadata=types.VideoMetadata(fps=1)
-    )
-    contents = [video_file, prompt]
-
-    answer = None
-    thinking = None
-
-    for i in range(5):
-        try:
-            response = client.models.generate_content(
-                model=MODEL_NAME,
-                contents=contents,
-                config=GEN_CONFIG
-            )
-
-            ans_parts = []
-            think_parts = []
-            if response.candidates and response.candidates[0].content.parts:
-                for part in response.candidates[0].content.parts:
-                    if not part.text:
-                        continue
-                    if part.thought:
-                        think_parts.append(part.text)
-                    else:
-                        ans_parts.append(part.text)
-            
-            answer = ''.join(ans_parts) + '\n'
-            thinking = ''.join(think_parts) + '\n'
-            break
-        except Exception:
-            traceback.print_exc()
-            time.sleep(3)
-
-    if answer is None:
-        return None, None
-    return answer.strip(), thinking.strip()
-
-
+# ================= Matching =================
 def edit_distance(str1, str2):
     m = len(str1)
     n = len(str2)
@@ -146,6 +42,8 @@ def calculate_similarity(str1, str2):
     str2 = ''.join(str2.split())
     dist = edit_distance(str1, str2)
     max_len = max(len(str1), len(str2))
+    if max_len == 0:  # both utterances are empty after cleaning (punctuation only)
+        return 0.0
     return 1.0 - dist / max_len
 
 
@@ -284,17 +182,19 @@ def flexible_longest_common_subsequence(dt_list, gt_list, thres=0.6, max_merge_w
 
 # ================= Data Cleaning =================
 def contains_japanese(text):
-    japanese_pattern = regex.compile(r'[\u3040-\u309f\u30a0-\u30ff]')
+    japanese_pattern = re.compile(r'[\u3040-\u309f\u30a0-\u30ff]')
     return bool(japanese_pattern.search(text))
 
 
-def traditional2simple(text: str) -> bool:
+def traditional2simple(text: str) -> str:
     return t2s.convert(text)
 
 
 def clean_conversations(str_list):
+    """["speaker: utterance", ...] -> ([(speaker, utterance), ...], indices of the kept lines)."""
     res = []
-    for each in str_list:
+    kept = []
+    for i, each in enumerate(str_list):
         each = each.strip().replace("\"", "").replace("“", "").replace("”", "")
         if each and each[-1] in ["。", ".", "?", "？", "!", "！"]:
             each = each[:-1]
@@ -312,17 +212,31 @@ def clean_conversations(str_list):
         if not contains_japanese(content):
             content = traditional2simple(content)
 
-        if len(sbj) > 100: sbj = sbj[:100]
-        if len(content) > 1000: content = content[:1000]
+        if len(sbj) > SPEAKER_MAX_LEN: sbj = sbj[:SPEAKER_MAX_LEN]
+        if len(content) > UTTERANCE_MAX_LEN: content = content[:UTTERANCE_MAX_LEN]
 
         res.append((sbj, content))
-    return res
+        kept.append(i)
+    return res, kept
 
 
-def prepare_prompt(dt_list, gt_list, indices):
-    pairs = ""
-    for item in indices:
-        dt_idx = item["dt_indices"][0]
-        gt_idx = item["gt_indices"][0]
-        pairs += f'"{dt_list[dt_idx][0]}" | "{gt_list[gt_idx][0]}"\n'
-    return PROMPT_TEMPLATE.format(pairs)
+# ================= Timestamps =================
+def merge_window(windows, indices):
+    """[earliest start, latest end] of the given utterances, or None if none of them has a valid [start, end]."""
+    starts, ends = [], []
+    for i in indices:
+        window = windows[i]
+        if not isinstance(window, (list, tuple)) or len(window) != 2:
+            continue
+        try:
+            start, end = float(window[0]), float(window[1])
+        except (TypeError, ValueError):
+            continue
+        starts.append(min(start, end))
+        ends.append(max(start, end))
+    return [min(starts), max(ends)] if starts else None
+
+
+def prepare_prompt(pairs):
+    """[(predicted speaker, reference speaker), ...] -> judge prompt."""
+    return PROMPT_TEMPLATE.format("".join(f'"{dt}" | "{gt}"\n' for dt, gt in pairs))

@@ -1,161 +1,122 @@
-import os
-import sys
-import json
+"""Judge a model's dialogue predictions against DiaDemBench, one result row per clip. save_results.py computes the scores.
+
+--caption_path is a .jsonl file with one row per clip, in one of these forms:
+  structured             {"video_id": "1", "speakers": [{"id": "A", "description": "woman in red"}],
+                          "dialogue": [{"speaker": "A", "content": "Hi.", "timestamp": [0.3, 0.9]}]}
+  --pred_format json     {"video_id": "1", "pred": "<the model's answer, containing that JSON object>"}
+  --pred_format caption  {"video_id": "1", "pred": "<free-form caption>"}   (an LLM extracts the dialogue; no timestamps)
+Rows may carry "finish_reason"; "length" marks an output that was cut off. An output that was cut off, cannot be parsed or
+is missing counts as invalid. It is scored on whatever dialogue it contains (usually none), and save_results.py reports the
+scores with and without these clips.
+
+Rerunning the same command judges only the clips that have no result yet or whose judge call failed.
+"""
 import argparse
-import multiprocessing as mp
-from multiprocessing import Pool
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 from tqdm import tqdm
 
-try:
-    from utils.evaluator import dialogue_extraction, eval_one_sample
-except ImportError as e:
-    print(f"Import Error: {e}")
+from utils.dialogue import parse_json_caption, prediction_lines, reference_lines
+from utils.evaluator import dialogue_extraction, eval_one_sample
 
-fout = None
+CLIP_FIELDS = ("has_off_screen_speaker", "has_same_sex_speakers", "only_opposite_sex_speakers", "speaker_num",
+               "people_num_in_screen", "is_single_shot")
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Evaluate a model and save results.")
-    parser.add_argument("--gt_path", type=str, required=True, help="Path to ground truth file.")
-    parser.add_argument("--video_dir", type=str, required=True, help="Directory containing videos.")
-    parser.add_argument("--caption_path", type=str, required=True, help="Path to caption prediction file.")
-    parser.add_argument("--save_path", type=str, required=True, help="Path to save the evaluation results.")
-    parser.add_argument("--num_process", type=int, required=True, help="Number of processes to use.")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--gt_path", required=True, help="Annotations with timestamps (output of prepare_annotations.py)")
+    parser.add_argument("--video_dir", required=True, help="Original DiaDemBench videos, <video_id>.mp4. The judge always sees "
+                                                           "these, also for predictions made on subtitle-redacted videos")
+    parser.add_argument("--caption_path", required=True, help="Model predictions (.jsonl)")
+    parser.add_argument("--save_path", required=True, help="Result file (.jsonl)")
+    parser.add_argument("--pred_format", choices=["caption", "json"], default="caption", help='How to read "pred"')
+    parser.add_argument("--num_process", type=int, default=8, help="Parallel judge calls")
     return parser.parse_args()
 
 
+def read_jsonl(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
 def load_ground_truth(gt_path):
-    gt_dict = {}
-    with open(gt_path, 'r', encoding='utf-8') as f:
-        for line in f:
-            data = json.loads(line)
-            video_id = data["video_id"]
-            if video_id not in gt_dict:
-                gt_dict[video_id] = {
-                    "gt_list": data["gt_dialogues"],
-                    "has_off_screen_speaker": data["has_off_screen_speaker"],
-                    "has_same_sex_speakers": data["has_same_sex_speakers"],
-                    "only_opposite_sex_speakers": data["only_opposite_sex_speakers"],
-                    "speaker_num": data["speaker_num"],
-                    "people_num_in_screen": data["people_num_in_screen"],
-                    "is_single_shot": data["is_single_shot"]
-                }
-            else:
-                raise ValueError(f"Duplicate video_id: {video_id}")
-    return gt_dict
+    gt = {str(row["video_id"]): row for row in read_jsonl(gt_path)}
+    if not all("gt_dialogues_struct" in row for row in gt.values()):
+        raise SystemExit(f"{gt_path} has no timestamps; create the file with prepare_annotations.py")
+    return gt
 
 
-def get_existing_video_ids(save_path):
-    exist_ids = set()
-    if os.path.exists(save_path):
-        with open(save_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                try:
-                    data = json.loads(line)
-                    exist_ids.add(data["video_id"])
-                except json.JSONDecodeError:
-                    continue
-    return exist_ids
+def read_prediction(row, pred_format):
+    """-> (lines, windows, invalid); lines is None if the dialogue extraction failed."""
+    if row is None:
+        return [], [], True
+    cut_off = row.get("finish_reason") == "length"
+    if "dialogue" in row:
+        return *prediction_lines(row), cut_off
+    if pred_format == "json":
+        prediction = parse_json_caption(row["pred"])
+        return *prediction_lines(prediction or {}), cut_off or prediction is None
+    if not row["pred"]:
+        return [], [], True
+    lines = dialogue_extraction(row["pred"])
+    return lines, [None] * len(lines or []), cut_off
 
 
-def load_captions(caption_path, gt_dict, exist_ids):
-    with open(caption_path, 'r', encoding='utf-8') as f:
-        for line in f:
-            data = json.loads(line)
-            video_id = data["video_id"]
-            
-            if video_id in exist_ids:
-                continue
-            
-            if video_id in gt_dict:
-                gt_dict[video_id]["caption"] = data["pred"]
-
-
-def process_video(args_tuple):
-    global fout
-    video_id, anno, video_dir = args_tuple
-    
-    caption = anno["caption"]
-    gt_list = anno["gt_list"]
-
-    dt_list = None
-    for _ in range(3):
-        try:
-            dt_list = dialogue_extraction(caption)
-            if dt_list is not None:
-                break
-        except Exception:
-            continue
-
-    gt_num, dt_num, matched_results = None, None, None
-
+def evaluate_clip(video_id, annotation, row, args):
+    dt_list, dt_windows, invalid = read_prediction(row, args.pred_format)
+    gt_list, gt_windows = reference_lines(annotation)
+    gt_num = dt_num = matched_results = None
     if dt_list is not None:
-        for _ in range(3):
-            try:
-                gt_num, dt_num, matched_results = eval_one_sample(video_id, video_dir, dt_list, gt_list)
-                if recall is not None:
-                    break
-            except Exception:
-                continue
-
-    res = {
+        gt_num, dt_num, matched_results = eval_one_sample(video_id, args.video_dir, dt_list, gt_list, dt_windows, gt_windows)
+    return {
         "video_id": video_id,
-        "model_generation": caption,
+        "invalid": invalid,
         "dt_list": dt_list,
         "gt_list": gt_list,
+        "dt_windows": dt_windows,
+        "gt_windows": gt_windows,
         "gt_num": gt_num,
         "dt_num": dt_num,
         "matched_results": matched_results,
-        "has_off_screen_speaker": anno["has_off_screen_speaker"],
-        "has_same_sex_speakers": anno["has_same_sex_speakers"],
-        "only_opposite_sex_speakers": anno["only_opposite_sex_speakers"],
-        "speaker_num": anno["speaker_num"],
-        "people_num_in_screen": anno["people_num_in_screen"],
-        "is_single_shot": anno["is_single_shot"]
+        **{k: annotation.get(k) for k in CLIP_FIELDS},
     }
-
-    if fout is not None:
-        fout.write(json.dumps(res, ensure_ascii=False) + '\n')
-        fout.flush()
-    
-    return res
 
 
 def main():
-    global fout
     args = parse_args()
-    
-    print("Loading Ground Truth...")
-    gt_dict = load_ground_truth(args.gt_path)
-    
-    print("Checking existing results...")
-    exist_ids = get_existing_video_ids(args.save_path)
-    
-    print("Loading Predictions...")
-    load_captions(args.caption_path, gt_dict, exist_ids)
+    gt = load_ground_truth(args.gt_path)
+    predictions = {str(row["video_id"]): row for row in read_jsonl(args.caption_path)}
+    unknown = set(predictions) - set(gt)
+    if unknown:
+        raise SystemExit(f"{len(unknown)} predictions have no annotation, e.g. {sorted(unknown)[:5]}")
+    if len(predictions) < len(gt):
+        print(f"WARNING: {len(gt) - len(predictions)} of {len(gt)} clips have no prediction and count as invalid")
 
-    items_to_process = []
-    for video_id, anno in gt_dict.items():
-        if "caption" not in anno:
-            continue
-        items_to_process.append((video_id, anno, args.video_dir))
+    done = set()
+    if os.path.exists(args.save_path):
+        done = {row["video_id"] for row in read_jsonl(args.save_path) if row["matched_results"] is not None}
+    todo = [v for v in gt if v not in done]
+    print(f"{len(gt)} clips, {len(done)} already judged, {len(todo)} to do")
 
-    print(f"Total videos to process: {len(items_to_process)}")
+    lock = threading.Lock()
+    failed = []
+    with open(args.save_path, "a", encoding="utf-8") as fout, ThreadPoolExecutor(args.num_process) as pool:
+        def run(video_id):
+            result = evaluate_clip(video_id, gt[video_id], predictions.get(video_id), args)
+            with lock:
+                fout.write(json.dumps(result, ensure_ascii=False) + "\n")
+                fout.flush()
+                if result["matched_results"] is None:
+                    failed.append(video_id)
 
-    fout = open(args.save_path, 'a', encoding='utf-8')
-
-    try:
-        with Pool(processes=args.num_process) as pool:
-            list(tqdm(pool.imap(process_video, items_to_process), total=len(items_to_process)))
-    finally:
-        fout.close()
-        fout = None
+        list(tqdm(pool.map(run, todo), total=len(todo)))
+    if failed:
+        print(f"WARNING: {len(failed)} clips could not be judged, e.g. {failed[:5]}. Run the same command again to retry them.")
 
 
 if __name__ == "__main__":
-    try:
-        mp.set_start_method('fork')
-    except RuntimeError:
-        pass
-
     main()
