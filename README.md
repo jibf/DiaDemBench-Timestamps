@@ -89,8 +89,9 @@ captions), the GT-transcript setting, the format of the data files, and the diff
 
 ## Results
 
-DiaDemBench-NoSub, predicted transcript: the models get the video and no text. The numbers are those of the
-[DiaCap paper](https://arxiv.org/abs/2611.33153) and were recomputed with the code in this repository.
+DiaDemBench-NoSub, predicted transcript: no model gets the reference transcript. The numbers are those of the
+[DiaCap paper](https://arxiv.org/abs/2611.33153). The code in this repository gives the same numbers from the judge verdicts saved
+for the paper.
 
 | Model | REF | ASR | TIME | Valid clips |
 |---|---:|---:|---:|---:|
@@ -115,7 +116,8 @@ DiaDemBench-NoSub, predicted transcript: the models get the video and no text. T
 
 - Scores are computed on the valid outputs. This matters most for MiMo-V2.6-Flash, whose other 192 outputs were cut off or could not be
   parsed: on all 1,039 clips it has REF 54.77, ASR 63.63 and TIME 19.87. For every other model, REF changes by at most 0.6.
-- Differences in REF of less than about 0.7 are within the variation of the judge.
+- Differences in REF of less than about 0.7 are within the variation of the judge. For example, the output shown in step 5 is a second
+  judge run on the predictions of DiaCap (SFT + RL): REF 71.43 instead of 71.70, with the same ASR and TIME.
 - DiaCap takes its transcript from Qwen3-Omni-Captioner, which hears only the audio. DiaCap-E2E and the other models transcribe
   the speech themselves. "-" means that the model predicts no timestamps.
 
