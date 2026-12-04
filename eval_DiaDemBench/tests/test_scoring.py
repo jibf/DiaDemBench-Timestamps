@@ -103,8 +103,8 @@ def test_parse_json_caption(text, expected):
 
 
 def test_official_lines():
-    assert split_line('Man with a "COOPER" name tag: "Go ahead."') == ('Man with a "COOPER" name tag', "Go ahead.")
-    assert split_line('Man in a plaid shirt "You\'re not a dad!"') == ("Man in a plaid shirt", "You're not a dad!")
+    assert split_line('Nurse with a "SMITH" badge: "Come in."') == ('Nurse with a "SMITH" badge', "Come in.")
+    assert split_line('Boy in a raincoat "It\'s raining!"') == ("Boy in a raincoat", "It's raining!")
     annotation = {"video_id": "9", "gt_dialogues": ['Singer: "one,', 'two"', 'Man: "Hi"']}
     layer = {"utterances": [{"lines": [2], "timestamp": [0, 1]}, {"lines": [0, 1], "timestamp": [1, 2]}]}
     assert [u["text"] for u in add_timestamps(annotation, layer)["gt_dialogues_struct"]] == ["Hi", "one,\ntwo"]

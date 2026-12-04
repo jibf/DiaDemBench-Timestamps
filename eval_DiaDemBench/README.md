@@ -1,4 +1,6 @@
-# DiaDemBench with timestamps and subtitle redaction
+# Evaluation details
+
+For a short introduction see the [main README](../README.md). This page describes every option, the metrics and the data files.
 
 This folder extends the original [DiaDemBench](https://huggingface.co/datasets/DiaDem-Captioner/DiaDemBench) evaluation
 (1,039 clips, REF and ASR) with
